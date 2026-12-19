@@ -1,0 +1,54 @@
+name: Run docker-android (Android 11) with TryCloudflare
+
+on:
+  workflow_dispatch:
+
+jobs:
+  run-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60 # Tiempo máximo total
+
+    steps:
+      - name: Enable KVM permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+
+      - name: Run docker-android container (Android 11)
+        run: |
+          docker run -d \
+            --name android-container \
+            --device /dev/kvm \
+            -p 6080:6080 \
+            -e EMULATOR_DEVICE="Nexus 5" \
+            -e WEB_VNC=true \
+            budtmo/docker-android:emulator_11.0
+
+      - name: Install cloudflared (AMD64)
+        run: |
+          curl -L --output cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          sudo mv cloudflared /usr/local/bin/
+
+      - name: Wait for Android web interface (port 6080)
+        run: |
+          docker logs -f android-container &
+          LOG_PID=$!
+
+          echo "Esperando a que Android 11 inicie y abra el puerto 6080..."
+          while ! curl -sf http://127.0.0.1:6080 > /dev/null 2>&1; do
+            if ! docker ps -q -f name=android-container | grep -q .; then
+              echo "ERROR: El contenedor se detuvo inesperadamente."
+              exit 1
+            fi
+            sleep 5
+          done
+
+          kill $LOG_PID 2>/dev/null || true
+          echo "¡Android 11 está listo en el puerto 6080!"
+
+      - name: Start TryCloudflare tunnel (Keep alive)
+        run: |
+          cloudflared tunnel --url http://127.0.0.1:6080
